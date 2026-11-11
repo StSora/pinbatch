@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pinbatch</title>
+<style>
+:root{--bg:#f6f5f2;--panel:#fff;--line:#e4e2dc;--text:#1f1e1c;--muted:#6f6d67;--accent:#e60023;--accent-weak:#fde6e9;--ok:#2f7d32;--ok-weak:#e6f3e6;--err:#b3261e;--radius:10px}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--panel:#1f1f1e;--line:#33322f;--text:#ecebe7;--muted:#a3a19a;--accent:#ff4057;--accent-weak:#3a1c21;--ok:#7cc47f;--ok-weak:#1d2e1e;--err:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+header h1{font-size:17px;font-weight:600;margin:0}
+.pill{font-size:12px;padding:2px 10px;border-radius:999px;background:var(--line);color:var(--muted)}
+.pill.sandbox{background:#fff3cd;color:#7a5900}
+.spacer{flex:1}
+button,select,input,textarea{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--muted)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:disabled{opacity:.5;cursor:default}
+input,select,textarea{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:7px 10px}
+label{display:block;font-size:12px;color:var(--muted);margin:12px 0 4px}
+main{display:grid;grid-template-columns:220px minmax(0,1fr) 300px;gap:0;min-height:calc(100vh - 57px)}
+aside{border-right:1px solid var(--line);padding:14px;overflow:auto}
+aside.right{border-right:0;border-left:1px solid var(--line);background:var(--panel)}
+.folder{display:flex;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;cursor:pointer;color:var(--muted)}
+.folder:hover{background:var(--line)}
+.folder.on{background:var(--accent-weak);color:var(--text)}
+.folder small{opacity:.8}
+.center{padding:14px 18px;overflow:auto}
+.toolbar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+.tile{position:relative;aspect-ratio:3/4;border-radius:var(--radius);overflow:hidden;cursor:pointer;background:var(--line);outline:3px solid transparent;outline-offset:-3px;user-select:none}
+.tile img,.tile video{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.tile.sel{outline-color:var(--accent)}
+.tile .ck{position:absolute;top:8px;left:8px;width:22px;height:22px;border-radius:50%;background:rgba(255,255,255,.85);border:1px solid rgba(0,0,0,.2);display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff}
+.tile.sel .ck{background:var(--accent);border-color:var(--accent)}
+.badge{position:absolute;font-size:11px;padding:2px 7px;border-radius:6px;background:rgba(0,0,0,.6);color:#fff}
+.badge.vid{bottom:8px;right:8px}
+.badge.up{top:8px;right:8px;background:var(--ok)}
+.tile.done img,.tile.done video{opacity:.55}
+.muted{color:var(--muted);font-size:13px}
+.preview{margin-top:14px;padding:10px;border-radius:8px;background:var(--bg);font-size:13px}
+.warn{color:#9a6700;font-size:13px;margin-top:8px}
+.error{color:var(--err);font-size:13px;margin-top:6px}
+.row{display:flex;gap:6px}
+.row>*{flex:1}
+.progress{margin-top:16px;font-size:13px}
+.progress .item{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
+.progress .item span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st-ok{color:var(--ok)}.st-error{color:var(--err)}
+.bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:8px 0}
+.bar div{height:100%;background:var(--accent);width:0;transition:width .3s}
+.empty{padding:40px;text-align:center;color:var(--muted)}
+@media (max-width:900px){main{grid-template-columns:1fr}aside{border:0;border-bottom:1px solid var(--line)}aside.right{border-left:0}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Pinbatch</h1>
+  <span id="env" class="pill"></span>
+  <span class="spacer"></span>
+  <span id="user" class="muted"></span>
+  <button id="connect" class="primary" hidden>Conectar Pinterest</button>
+  <button id="logout" hidden>Desconectar</button>
+</header>
+<main>
+  <aside>
+    <div class="muted" style="margin-bottom:8px">Carpetas</div>
+    <div id="folders"></div>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px">
+      <input type="checkbox" id="hideUp" style="width:auto"> Ocultar ya subidos
+    </label>
+  </aside>
+
+  <section class="center">
+    <div class="toolbar">
+      <strong id="folderName">Elige una carpeta</strong>
+      <span id="count" class="muted"></span>
+      <span class="spacer"></span>
+      <button id="selAll">Seleccionar todo</button>
+      <button id="selNone">Quitar selección</button>
+    </div>
+    <div class="muted" style="margin-bottom:10px">Clic para marcar · Mayús + clic para marcar un rango</div>
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <aside class="right">
+    <label for="title">Título (igual para todos)</label>
+    <input id="title" maxlength="100" placeholder="Lisboa 2026">
+    <label for="desc">Descripción (opcional)</label>
+    <textarea id="desc" rows="3" maxlength="500" placeholder="Verano en Lisboa"></textarea>
+    <label for="link">Enlace (opcional)</label>
+    <input id="link" placeholder="https://…">
+    <label for="board">Tablero</label>
+    <select id="board"><option value="">Conecta Pinterest para ver tus tableros</option></select>
+    <div class="row" style="margin-top:6px">
+      <input id="newBoard" placeholder="Nuevo tablero">
+      <button id="createBoard" style="flex:0 0 auto">Crear</button>
+    </div>
+    <div id="boardErr" class="error"></div>
+
+    <div class="preview" id="preview"></div>
+    <div id="warn" class="warn"></div>
+    <button id="upload" class="primary" style="width:100%;margin-top:12px" disabled>Subir</button>
+    <div id="uploadErr" class="error"></div>
+
+    <div id="progress" class="progress" hidden>
+      <div class="bar"><div id="barFill"></div></div>
+      <div id="progressSummary" class="muted"></div>
+      <div id="progressList"></div>
+    </div>
+  </aside>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const S = { status:null, folders:[], folder:null, files:[], sel:new Set(), last:null };
+
+async function api(url, opts={}) {
+  const r = await fetch(url, { headers:{'Content-Type':'application/json'}, ...opts });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
+  return body;
+}
+
+async function loadStatus() {
+  S.status = await api('/api/status');
+  const env = $('env');
+  env.textContent = S.status.env === 'sandbox' ? 'Sandbox' : 'Producción';
+  env.className = 'pill' + (S.status.env === 'sandbox' ? ' sandbox' : '');
+  $('connect').hidden = S.status.connected;
+  $('logout').hidden = !S.status.connected;
+  $('user').textContent = S.status.user ? '@' + S.status.user : '';
+  if (S.status.connected) loadBoards();
+}
+
+async function loadBoards(selectId) {
+  try {
+    const boards = await api('/api/boards');
+    const sel = $('board');
+    sel.innerHTML = boards.length
+      ? boards.map(b => `<option value="${b.id}">${esc(b.name)}${b.privacy==='SECRET'?' (secreto)':''}</option>`).join('')
+      : '<option value="">No tienes tableros, crea uno</option>';
+    if (selectId) sel.value = selectId;
+    else {
+      try { const saved = localStorage.getItem('board'); if (saved && boards.some(b=>b.id===saved)) sel.value = saved; } catch(e){}
+    }
+    $('boardErr').textContent = '';
+  } catch (e) { $('boardErr').textContent = e.message; }
+  refresh();
+}
+
+async function loadFolders() {
+  try {
+    S.folders = await api('/api/folders');
+  } catch (e) {
+    $('folders').innerHTML = `<div class="error">${esc(e.message)}</div>`; return;
+  }
+  $('folders').innerHTML = S.folders.map(f =>
+    `<div class="folder ${S.folder===f.path?'on':''}" data-p="${esc(f.path)}"><span>${esc(f.path || f.name)}</span><small>${f.uploaded?f.uploaded+'/':''}${f.count}</small></div>`
+  ).join('') || '<div class="muted">No hay fotos ni vídeos en la carpeta raíz</div>';
+  document.querySelectorAll('.folder').forEach(el => el.onclick = () => openFolder(el.dataset.p));
+}
+
+async function openFolder(path) {
+  S.folder = path; S.sel.clear(); S.last = null;
+  const f = S.folders.find(x => x.path === path);
+  $('folderName').textContent = path || f.name;
+  $('title').value = f.name;
+  $('desc').value = '';
+  S.files = await api('/api/files?folder=' + encodeURIComponent(path));
+  loadFolders(); renderGrid();
+}
+
+function visibleFiles() { return $('hideUp').checked ? S.files.filter(f => !f.uploaded) : S.files; }
+
+function renderGrid() {
+  const files = visibleFiles();
+  $('grid').innerHTML = files.length ? files.map((f,i) => `
+    <div class="tile ${S.sel.has(f.path)?'sel':''} ${f.uploaded?'done':''}" data-i="${i}" title="${esc(f.name)}">
+      ${f.kind==='video'
+        ? `<video src="/api/media?path=${encodeURIComponent(f.path)}#t=0.5" preload="metadata" muted></video><span class="badge vid">vídeo</span>`
+        : `<img loading="lazy" src="/api/thumb?path=${encodeURIComponent(f.path)}" alt="">`}
+      <span class="ck">${S.sel.has(f.path)?'✓':''}</span>
+      ${f.uploaded?'<span class="badge up">subido</span>':''}
+    </div>`).join('') : `<div class="empty">${S.folder===null?'Elige una carpeta a la izquierda':'Nada que mostrar aquí'}</div>`;
+  document.querySelectorAll('.tile').forEach(el => el.onclick = ev => toggle(+el.dataset.i, ev.shiftKey));
+  refresh();
+}
+
+function toggle(i, shift) {
+  const files = visibleFiles();
+  if (shift && S.last !== null) {
+    const [a,b] = [Math.min(S.last,i), Math.max(S.last,i)];
+    for (let k=a; k<=b; k++) S.sel.add(files[k].path);
+  } else {
+    const p = files[i].path;
+    S.sel.has(p) ? S.sel.delete(p) : S.sel.add(p);
+  }
+  S.last = i; renderGrid();
+}
+
+function refresh() {
+  const n = S.sel.size, total = S.files.length;
+  $('count').textContent = total ? `${n} de ${total} seleccionados` : '';
+  const title = $('title').value.trim();
+  const boardName = $('board').selectedOptions[0]?.textContent || '';
+  $('preview').innerHTML = n
+    ? `<strong>${n}</strong> ${n===1?'pin':'pines'} titulados <strong>«${esc(title || '…')}»</strong>${$('board').value ? ` en <strong>${esc(boardName)}</strong>` : ''}`
+    : '<span class="muted">Marca fotos o vídeos para subirlos</span>';
+  const vids = S.files.filter(f => S.sel.has(f.path) && f.kind === 'video').length;
+  $('warn').textContent = vids && S.status?.env === 'sandbox'
+    ? `El Sandbox no admite vídeos: ${vids} ${vids===1?'vídeo fallará':'vídeos fallarán'}.` : '';
+  $('upload').textContent = n ? `Subir ${n} a Pinterest` : 'Subir';
+  $('upload').disabled = !n;
+}
+
+$('upload').onclick = async () => {
+  const err = $('uploadErr'); err.textContent = '';
+  if (!S.status?.connected) return err.textContent = 'Conecta tu cuenta de Pinterest primero.';
+  if (!$('board').value) return err.textContent = 'Elige o crea un tablero.';
+  if (!$('title').value.trim()) return err.textContent = 'Escribe un título.';
+  try { localStorage.setItem('board', $('board').value); } catch(e){}
+  try {
+    const job = await api('/api/upload', { method:'POST', body: JSON.stringify({
+      board_id: $('board').value, title: $('title').value.trim(),
+      description: $('desc').value, link: $('link').value, files: [...S.sel],
+    })});
+    $('upload').disabled = true;
+    pollJob(job.id);
+  } catch (e) { err.textContent = e.message; }
+};
+
+async function pollJob(id) {
+  $('progress').hidden = false;
+  const job = await api('/api/jobs/' + id);
+  const done = job.items.filter(i => i.status === 'ok' || i.status === 'error').length;
+  const ok = job.items.filter(i => i.status === 'ok').length;
+  $('barFill').style.width = (done / job.items.length * 100) + '%';
+  $('progressSummary').textContent = job.done
+    ? `Terminado: ${ok} subidos${done-ok ? `, ${done-ok} con error` : ''}`
+    : `Subiendo ${done} de ${job.items.length}…`;
+  $('progressList').innerHTML = job.items.map(i => `
+    <div class="item"><span title="${esc(i.path)}">${esc(i.path.split('/').pop())}</span>
+    <span class="st-${i.status}" title="${esc(i.error||'')}">${i.status==='ok'?'✓ subido':i.status==='error'?'error':esc(i.status)}</span></div>
+    ${i.error?`<div class="error">${esc(i.error)}</div>`:''}`).join('');
+  if (!job.done) return setTimeout(() => pollJob(id), 1500);
+  S.sel.clear();
+  if (S.folder !== null) { S.files = await api('/api/files?folder=' + encodeURIComponent(S.folder)); }
+  loadFolders(); renderGrid();
+}
+
+$('createBoard').onclick = async () => {
+  const name = $('newBoard').value.trim();
+  $('boardErr').textContent = '';
+  if (!name) return $('boardErr').textContent = 'Escribe un nombre para el tablero.';
+  try {
+    const b = await api('/api/boards', { method:'POST', body: JSON.stringify({ name }) });
+    $('newBoard').value = '';
+    loadBoards(b.id);
+  } catch (e) { $('boardErr').textContent = e.message; }
+};
+$('newBoard').oninput = () => $('boardErr').textContent = '';
+$('selAll').onclick = () => { visibleFiles().forEach(f => S.sel.add(f.path)); renderGrid(); };
+$('selNone').onclick = () => { S.sel.clear(); renderGrid(); };
+$('hideUp').onchange = () => { S.last = null; renderGrid(); };
+$('title').oninput = () => { $('uploadErr').textContent = ''; refresh(); };
+$('board').onchange = refresh;
+$('connect').onclick = () => location.href = '/auth/login';
+$('logout').onclick = async () => { await api('/auth/logout', { method:'POST' }); location.reload(); };
+
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+loadStatus().catch(e => $('user').textContent = e.message);
+loadFolders();
+</script>
+</body>
+</html>
