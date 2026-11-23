@@ -79,7 +79,6 @@ aside.right{border-right:0;border-left:1px solid var(--line);background:var(--pa
       <strong id="folderName">Elige una carpeta</strong>
       <span id="count" class="muted"></span>
       <span class="spacer"></span>
-      <button id="selAll">Seleccionar todo</button>
       <button id="selNone">Quitar selección</button>
     </div>
     <div class="muted" style="margin-bottom:10px">Clic para marcar · Mayús + clic para marcar un rango</div>
@@ -263,7 +262,6 @@ $('createBoard').onclick = async () => {
   } catch (e) { $('boardErr').textContent = e.message; }
 };
 $('newBoard').oninput = () => $('boardErr').textContent = '';
-$('selAll').onclick = () => { visibleFiles().forEach(f => S.sel.add(f.path)); renderGrid(); };
 $('selNone').onclick = () => { S.sel.clear(); renderGrid(); };
 $('hideUp').onchange = () => { S.last = null; renderGrid(); };
 $('title').oninput = () => { $('uploadErr').textContent = ''; refresh(); };

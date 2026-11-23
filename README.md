@@ -1,5 +1,8 @@
 # Pinbatch
 
+**English.** Pinbatch is a personal, single-user tool that runs locally on my own computer. I use it to publish my own photos and videos from my summer trips to my own Pinterest boards. It shows thumbnails of one folder on my computer; I review and hand-pick each photo or video I want to publish, choose one of my own boards and write the title and description, and the app creates one Pin for each file I selected. It does not schedule, auto-post or repeat Pins, and nothing is published without my selecting it. It uses OAuth with my own business account only, lists my boards, can create a board and creates Pins (`POST /v5/pins`, plus `POST /v5/media` for videos). No other users' data is accessed or stored. Privacy policy: [PRIVACY.md](PRIVACY.md).
+
+
 App local para elegir fotos y vídeos de tus carpetas de eventos y subirlos en lote a un tablero de Pinterest, todos con el mismo título (por defecto, el nombre de la carpeta: «Lisboa 2026», «Alicante 2026»…).
 
 ## 1. Crea la app en Pinterest
@@ -23,7 +26,7 @@ Abre <http://localhost:8000> y pulsa **Conectar Pinterest**.
 ## 3. Uso
 
 1. Elige una carpeta a la izquierda (se listan todas las subcarpetas que tengan fotos o vídeos).
-2. Marca los archivos: clic para uno, **Mayús + clic** para un rango, o «Seleccionar todo».
+2. Revisa las miniaturas y elige a mano cada foto o vídeo que quieras publicar (clic para uno, **Mayús + clic** para un rango que tengas a la vista). No hay selección automática: solo se publica lo que eliges.
 3. Revisa el título (se rellena con el nombre de la carpeta), añade descripción o enlace si quieres.
 4. Elige un tablero o crea uno nuevo, y pulsa **Subir**.
 
