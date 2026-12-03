@@ -1,21 +1,19 @@
-"""Pinbatch: elige fotos/vídeos de tus carpetas y súbelos en lote a un tablero de Pinterest."""
-import base64
-import io
+"""Pinbatch (modo local): elige fotos/vídeos de tus carpetas, se rellenan solos título,
+descripción y tablero, y se preparan en una carpeta lista para arrastrar a Pinterest."""
 import json
-import mimetypes
 import os
-import secrets
+import re
+import shutil
+import subprocess
+import sys
 import threading
 import time
-import uuid
 from hashlib import sha1
 from pathlib import Path
-from urllib.parse import urlencode
 
-import httpx
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel
@@ -31,31 +29,22 @@ BASE_DIR = Path(__file__).parent
 load_dotenv(BASE_DIR / ".env")
 
 ROOT = Path(os.getenv("PHOTOS_ROOT", str(BASE_DIR / "fotos"))).expanduser().resolve()
-ENV = os.getenv("PINTEREST_ENV", "production").lower()
-API = os.getenv(
-    "PINTEREST_API_BASE",
-    "https://api-sandbox.pinterest.com/v5" if ENV == "sandbox" else "https://api.pinterest.com/v5",
-)
-OAUTH_TOKEN_URL = "https://api.pinterest.com/v5/oauth/token"
-APP_ID = os.getenv("PINTEREST_APP_ID", "")
-APP_SECRET = os.getenv("PINTEREST_APP_SECRET", "")
-REDIRECT_URI = os.getenv("PINTEREST_REDIRECT_URI", "http://localhost:8000/auth/callback")
-SCOPES = "boards:read,boards:write,pins:read,pins:write,user_accounts:read"
+OUT_ROOT = Path(os.getenv("OUTPUT_ROOT", str(BASE_DIR / "preparadas"))).expanduser().resolve()
+DESC_TEMPLATE = os.getenv("DESCRIPTION_TEMPLATE", "{titulo} · Recuerdos del verano {año}")
 
 DATA = BASE_DIR / "data"
 THUMBS = DATA / "thumbs"
 THUMBS.mkdir(parents=True, exist_ok=True)
-TOKEN_FILE = DATA / "token.json"
-LOG_FILE = DATA / "subidos.json"
+LOG_FILE = DATA / "registro.json"      # archivo -> {estado, fecha, ...}
+META_FILE = DATA / "carpetas.json"     # carpeta -> {titulo, descripcion, tablero}
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif", ".bmp", ".tif", ".tiff"}
+PINTEREST_OK = {".jpg", ".jpeg", ".png", ".webp", ".gif"}   # se copian tal cual
 VIDEO_EXT = {".mp4", ".mov", ".m4v"}
-MAX_SIDE = 2400  # px; las fotos se reescalan y se envían como JPEG
+MAX_SIDE = 2400
 
 app = FastAPI(title="Pinbatch")
 _lock = threading.Lock()
-_states: set[str] = set()
-JOBS: dict[str, dict] = {}
 
 
 # ---------- utilidades ----------
@@ -65,8 +54,8 @@ def kind_of(p: Path) -> str | None:
     return "image" if ext in IMAGE_EXT else "video" if ext in VIDEO_EXT else None
 
 
-def safe_path(rel: str) -> Path:
-    p = (ROOT / rel).resolve()
+def safe_path(rel_path: str) -> Path:
+    p = (ROOT / rel_path).resolve()
     if p != ROOT and ROOT not in p.parents:
         raise HTTPException(400, "Ruta fuera de la carpeta raíz")
     if not p.exists():
@@ -85,128 +74,52 @@ def media_in(d: Path) -> list[Path]:
     )
 
 
-def read_log() -> dict:
-    return json.loads(LOG_FILE.read_text()) if LOG_FILE.exists() else {}
-
-
-def write_log_entry(path: str, entry: dict) -> None:
-    with _lock:
-        log = read_log()
-        log[path] = entry
-        LOG_FILE.write_text(json.dumps(log, indent=2, ensure_ascii=False))
-
-
-def api_error(r: httpx.Response) -> str:
+def load(path: Path) -> dict:
     try:
-        body = r.json()
-        return body.get("message") or json.dumps(body)
-    except Exception:
-        return f"HTTP {r.status_code}: {r.text[:200]}"
+        return json.loads(path.read_text()) if path.exists() else {}
+    except json.JSONDecodeError:
+        return {}
 
 
-# ---------- token / OAuth ----------
-
-def save_token(t: dict) -> None:
-    t["expires_at"] = time.time() + int(t.get("expires_in", 0))
-    TOKEN_FILE.write_text(json.dumps(t, indent=2))
+def save(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
 
 
-def get_token() -> str | None:
-    if ENV == "sandbox" and os.getenv("PINTEREST_SANDBOX_TOKEN"):
-        return os.getenv("PINTEREST_SANDBOX_TOKEN")
-    if os.getenv("PINTEREST_ACCESS_TOKEN"):
-        return os.getenv("PINTEREST_ACCESS_TOKEN")
-    if not TOKEN_FILE.exists():
-        return None
-    t = json.loads(TOKEN_FILE.read_text())
-    if t.get("expires_at", 0) < time.time() + 120 and t.get("refresh_token"):
-        r = httpx.post(
-            OAUTH_TOKEN_URL,
-            auth=(APP_ID, APP_SECRET),
-            data={"grant_type": "refresh_token", "refresh_token": t["refresh_token"]},
-        )
-        if r.status_code != 200:
-            return None
-        new = r.json()
-        new.setdefault("refresh_token", t["refresh_token"])
-        save_token(new)
-        t = new
-    return t.get("access_token")
+def clean_name(s: str) -> str:
+    s = re.sub(r'[\\/:*?"<>|]+', "-", s).strip(" .")
+    return s or "Sin titulo"
 
 
-def client() -> httpx.Client:
-    token = get_token()
-    if not token:
-        raise HTTPException(401, "Conecta tu cuenta de Pinterest primero")
-    return httpx.Client(base_url=API, headers={"Authorization": f"Bearer {token}"}, timeout=120)
+def year_of(text: str) -> str:
+    m = re.search(r"(19|20)\d{2}", text)
+    return m.group(0) if m else time.strftime("%Y")
 
 
-@app.get("/auth/login")
-def auth_login():
-    if not APP_ID or not APP_SECRET:
-        raise HTTPException(500, "Falta PINTEREST_APP_ID / PINTEREST_APP_SECRET en .env")
-    state = secrets.token_urlsafe(16)
-    _states.add(state)
-    q = urlencode({
-        "client_id": APP_ID,
-        "redirect_uri": REDIRECT_URI,
-        "response_type": "code",
-        "scope": SCOPES,
-        "state": state,
-    })
-    return RedirectResponse(f"https://www.pinterest.com/oauth/?{q}")
+def suggest(folder: str) -> dict:
+    """Autorrelleno a partir del nombre de la carpeta (p. ej. 'Lisboa 2026')."""
+    name = Path(folder).name if folder else ROOT.name
+    parent = Path(folder).parent.name if folder and "/" in folder else ""
+    year = year_of(folder or name)
+    title = name
+    try:
+        desc = DESC_TEMPLATE.format(titulo=title, año=year, carpeta=name, padre=parent or name)
+    except (KeyError, IndexError):
+        desc = DESC_TEMPLATE
+    return {"title": title, "description": desc, "board": parent or f"Verano {year}"}
 
 
-@app.get("/auth/callback")
-def auth_callback(code: str = "", state: str = "", error: str = ""):
-    if error or state not in _states:
-        raise HTTPException(400, f"Autorización fallida {error}".strip())
-    _states.discard(state)
-    r = httpx.post(
-        OAUTH_TOKEN_URL,
-        auth=(APP_ID, APP_SECRET),
-        data={"grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT_URI},
-    )
-    if r.status_code != 200:
-        raise HTTPException(400, api_error(r))
-    save_token(r.json())
-    return RedirectResponse("/")
-
-
-@app.post("/auth/logout")
-def auth_logout():
-    TOKEN_FILE.unlink(missing_ok=True)
-    return {"ok": True}
-
-
-# ---------- estado, carpetas y archivos ----------
+# ---------- carpetas y archivos ----------
 
 @app.get("/api/status")
 def status():
-    user = None
-    token = get_token()
-    if token:
-        try:
-            r = httpx.get(f"{API}/user_account", headers={"Authorization": f"Bearer {token}"}, timeout=15)
-            if r.status_code == 200:
-                user = r.json().get("username")
-        except httpx.HTTPError:
-            pass
-    return {
-        "env": ENV,
-        "root": str(ROOT),
-        "root_exists": ROOT.exists(),
-        "connected": bool(token),
-        "user": user,
-        "oauth_configured": bool(APP_ID and APP_SECRET),
-    }
+    return {"root": str(ROOT), "root_exists": ROOT.exists(), "output": str(OUT_ROOT)}
 
 
 @app.get("/api/folders")
 def folders():
     if not ROOT.exists():
         raise HTTPException(404, f"No encuentro la carpeta {ROOT}")
-    log = read_log()
+    log = load(LOG_FILE)
     dirs = [ROOT] + sorted(
         (d for d in ROOT.rglob("*") if d.is_dir() and not any(x.startswith(".") for x in d.relative_to(ROOT).parts)),
         key=lambda d: d.as_posix().lower(),
@@ -220,7 +133,8 @@ def folders():
                 "path": "" if d == ROOT else rel(d),
                 "name": d.name,
                 "count": len(files),
-                "uploaded": sum(1 for p in paths if p in log),
+                "uploaded": sum(1 for p in paths if log.get(p, {}).get("estado") == "subido"),
+                "prepared": sum(1 for p in paths if log.get(p, {}).get("estado") == "preparado"),
             })
     return out
 
@@ -228,11 +142,17 @@ def folders():
 @app.get("/api/files")
 def files(folder: str = ""):
     d = safe_path(folder)
-    log = read_log()
+    log = load(LOG_FILE)
     return [
-        {"path": rel(f), "name": f.name, "kind": kind_of(f), "uploaded": rel(f) in log}
+        {"path": rel(f), "name": f.name, "kind": kind_of(f), "state": log.get(rel(f), {}).get("estado")}
         for f in media_in(d)
     ]
+
+
+@app.get("/api/meta")
+def get_meta(folder: str = ""):
+    saved = load(META_FILE).get(folder)
+    return saved or suggest(folder)
 
 
 @app.get("/api/media")
@@ -255,154 +175,102 @@ def thumb(path: str):
     return FileResponse(out, headers={"Cache-Control": "max-age=86400"})
 
 
-# ---------- tableros ----------
+# ---------- preparar ----------
 
-@app.get("/api/boards")
-def boards():
-    out, bookmark = [], None
-    with client() as c:
-        while True:
-            params = {"page_size": 100}
-            if bookmark:
-                params["bookmark"] = bookmark
-            r = c.get("/boards", params=params)
-            if r.status_code != 200:
-                raise HTTPException(r.status_code, api_error(r))
-            body = r.json()
-            out += [{"id": b["id"], "name": b["name"], "privacy": b.get("privacy")} for b in body.get("items", [])]
-            bookmark = body.get("bookmark")
-            if not bookmark:
-                break
-    return sorted(out, key=lambda b: b["name"].lower())
-
-
-class NewBoard(BaseModel):
-    name: str
-    privacy: str = "PUBLIC"
-
-
-@app.post("/api/boards")
-def create_board(b: NewBoard):
-    with client() as c:
-        r = c.post("/boards", json={"name": b.name.strip(), "privacy": b.privacy})
-        if r.status_code not in (200, 201):
-            raise HTTPException(r.status_code, api_error(r))
-        d = r.json()
-        return {"id": d["id"], "name": d["name"], "privacy": d.get("privacy")}
-
-
-# ---------- subida ----------
-
-class UploadReq(BaseModel):
-    board_id: str
+class PrepareReq(BaseModel):
+    folder: str
     title: str
     description: str = ""
-    link: str = ""
+    board: str = ""
     files: list[str]
 
 
-def image_source(p: Path) -> dict:
-    with Image.open(p) as im:
+def copy_for_pinterest(src: Path, dest_base: Path) -> Path:
+    ext = src.suffix.lower()
+    if kind_of(src) == "video" or ext in PINTEREST_OK:
+        dest = dest_base.with_suffix(ext)
+        shutil.copy2(src, dest)
+        return dest
+    dest = dest_base.with_suffix(".jpg")  # HEIC, TIFF, BMP -> JPEG
+    with Image.open(src) as im:
         im = ImageOps.exif_transpose(im).convert("RGB")
         im.thumbnail((MAX_SIDE, MAX_SIDE))
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=90)
-    return {
-        "source_type": "image_base64",
-        "content_type": "image/jpeg",
-        "data": base64.b64encode(buf.getvalue()).decode(),
-    }
+        im.save(dest, "JPEG", quality=92)
+    return dest
 
 
-def video_source(c: httpx.Client, p: Path, item: dict) -> dict:
-    if ENV == "sandbox":
-        raise RuntimeError("El Sandbox de Pinterest no admite pines de vídeo")
-    r = c.post("/media", json={"media_type": "video"})
-    if r.status_code not in (200, 201):
-        raise RuntimeError(api_error(r))
-    m = r.json()
-    item["status"] = "subiendo vídeo"
-    mime = mimetypes.guess_type(p.name)[0] or "video/mp4"
-    with p.open("rb") as fh:  # va a S3: sin la cabecera de Pinterest
-        up = httpx.post(m["upload_url"], data=m["upload_parameters"], files={"file": (p.name, fh, mime)}, timeout=900)
-    if up.status_code >= 300:
-        raise RuntimeError(f"Fallo al subir el vídeo ({up.status_code})")
-    item["status"] = "procesando vídeo"
-    for _ in range(180):  # hasta ~15 min
-        s = c.get(f"/media/{m['media_id']}")
-        st = s.json().get("status") if s.status_code == 200 else None
-        if st == "succeeded":
-            break
-        if st == "failed":
-            raise RuntimeError("Pinterest no pudo procesar el vídeo")
-        time.sleep(5)
-    else:
-        raise RuntimeError("El procesado del vídeo tardó demasiado")
-    return {"source_type": "video_id", "media_id": m["media_id"], "cover_image_key_frame_time": 1}
-
-
-def run_job(job: dict, req: UploadReq) -> None:
-    try:
-        c = client()
-    except HTTPException as e:
-        for it in job["items"]:
-            it.update(status="error", error=e.detail)
-        job["done"] = True
-        return
-    with c:
-        for it in job["items"]:
-            p = ROOT / it["path"]
-            it["status"] = "preparando"
-            try:
-                source = image_source(p) if kind_of(p) == "image" else video_source(c, p, it)
-                it["status"] = "creando pin"
-                body = {
-                    "board_id": req.board_id,
-                    "title": req.title.strip()[:100],
-                    "media_source": source,
-                }
-                if req.description.strip():
-                    body["description"] = req.description.strip()[:500]
-                if req.link.strip():
-                    body["link"] = req.link.strip()
-                r = c.post("/pins", json=body)
-                if r.status_code not in (200, 201):
-                    raise RuntimeError(api_error(r))
-                pin_id = r.json()["id"]
-                it.update(status="ok", pin_id=pin_id)
-                write_log_entry(it["path"], {
-                    "pin_id": pin_id, "board_id": req.board_id, "title": req.title,
-                    "env": ENV, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                })
-            except Exception as e:  # sigue con el resto aunque uno falle
-                it.update(status="error", error=str(e))
-            time.sleep(1)  # margen con los límites de la API
-    job["done"] = True
-
-
-@app.post("/api/upload")
-def upload(req: UploadReq, bg: BackgroundTasks):
+@app.post("/api/prepare")
+def prepare(req: PrepareReq):
+    title = req.title.strip()
     if not req.files:
-        raise HTTPException(400, "No hay archivos seleccionados")
-    if not req.title.strip():
-        raise HTTPException(400, "El título no puede estar vacío")
-    for f in req.files:
-        safe_path(f)
-    job = {
-        "id": uuid.uuid4().hex[:10],
-        "done": False,
-        "items": [{"path": f, "status": "en cola", "error": None, "pin_id": None} for f in req.files],
-    }
-    JOBS[job["id"]] = job
-    bg.add_task(run_job, job, req)
-    return job
+        raise HTTPException(400, "Selecciona al menos una foto o vídeo")
+    if not title:
+        raise HTTPException(400, "Escribe un título")
+    srcs = [safe_path(f) for f in req.files]
+
+    out_dir = OUT_ROOT / clean_name(title)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    existing = len([f for f in out_dir.iterdir() if f.is_file() and kind_of(f)])
+    written = []
+    for i, src in enumerate(srcs, start=existing + 1):
+        dest = copy_for_pinterest(src, out_dir / f"{clean_name(title)} {i:02d}")
+        written.append(dest.name)
+
+    (out_dir / "pin.txt").write_text(
+        f"Título: {title}\nDescripción: {req.description.strip()}\nTablero: {req.board.strip()}\n",
+        encoding="utf-8",
+    )
+    with _lock:
+        meta = load(META_FILE)
+        meta[req.folder] = {"title": title, "description": req.description, "board": req.board}
+        save(META_FILE, meta)
+        log = load(LOG_FILE)
+        for f in req.files:
+            log[f] = {"estado": "preparado", "titulo": title, "tablero": req.board,
+                      "carpeta_lista": str(out_dir), "fecha": time.strftime("%Y-%m-%d %H:%M")}
+        save(LOG_FILE, log)
+    return {"dir": str(out_dir), "files": written}
 
 
-@app.get("/api/jobs/{job_id}")
-def job_status(job_id: str):
-    if job_id not in JOBS:
-        raise HTTPException(404, "Trabajo no encontrado")
-    return JOBS[job_id]
+class MarkReq(BaseModel):
+    files: list[str]
+    state: str  # "subido" o "" para quitar la marca
+
+
+@app.post("/api/mark")
+def mark(req: MarkReq):
+    if req.state not in ("subido", ""):
+        raise HTTPException(400, "Estado no válido")
+    with _lock:
+        log = load(LOG_FILE)
+        for f in req.files:
+            safe_path(f)
+            if req.state:
+                log.setdefault(f, {})["estado"] = req.state
+                log[f]["fecha"] = time.strftime("%Y-%m-%d %H:%M")
+            else:
+                log.pop(f, None)
+        save(LOG_FILE, log)
+    return {"ok": True}
+
+
+class OpenReq(BaseModel):
+    dir: str
+
+
+@app.post("/api/open")
+def open_folder(req: OpenReq):
+    d = Path(req.dir).resolve()
+    if d != OUT_ROOT and OUT_ROOT not in d.parents:
+        raise HTTPException(400, "Solo se pueden abrir carpetas preparadas")
+    if not d.exists():
+        raise HTTPException(404, "La carpeta ya no existe")
+    cmd = {"darwin": ["open"], "win32": ["explorer"]}.get(sys.platform, ["xdg-open"])
+    try:
+        subprocess.Popen(cmd + [str(d)])
+    except OSError:
+        raise HTTPException(500, f"No pude abrir la carpeta. Está en {d}")
+    return {"ok": True}
 
 
 app.mount("/", StaticFiles(directory=BASE_DIR / "static", html=True), name="static")
