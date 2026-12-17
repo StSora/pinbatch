@@ -172,7 +172,17 @@ function toggle(i, shift) {
     const p = files[i].path;
     S.sel.has(p) ? S.sel.delete(p) : S.sel.add(p);
   }
-  S.last = i; renderGrid();
+  S.last = i; paintSelection();
+}
+
+function paintSelection() {
+  const files = visibleFiles();
+  document.querySelectorAll('.tile').forEach(el => {
+    const on = S.sel.has(files[+el.dataset.i].path);
+    el.classList.toggle('sel', on);
+    el.querySelector('.ck').textContent = on ? '✓' : '';
+  });
+  refresh();
 }
 
 function refresh() {
@@ -227,7 +237,7 @@ async function reloadFiles() {
   loadFolders(); renderGrid();
 }
 
-$('selNone').onclick = () => { S.sel.clear(); renderGrid(); };
+$('selNone').onclick = () => { S.sel.clear(); paintSelection(); };
 $('hideUp').onchange = () => { S.last = null; renderGrid(); };
 $('title').oninput = () => $('err').textContent = '';
 
